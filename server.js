@@ -119,37 +119,86 @@ function slugify(s) {
 
 // ---- Fetch Binged weekly articles (full content) via rss2json mirror ----
 // Binged's firewall blocks many datacenter IPs, so rss2json is primary.
+const isWeeklyTitle = (title) =>
+  /what.?s streaming|what to watch.*week|ott releases|streaming on ott|top ott releases/i.test(title);
+
+function parseRssItems(xml) {
+  const items = xml.match(/<item>[\s\S]*?<\/item>/g) || [];
+  const tag = (item, name) => {
+    const m = item.match(new RegExp(`<${name}[^>]*>([\\s\\S]*?)</${name}>`));
+    return m ? decodeEntities(m[1]).trim() : '';
+  };
+  return items.map((item) => {
+    const content = tag(item, 'content:encoded');
+    const img =
+      (item.match(/<media:content[^>]+url="([^"]+)"/) || [])[1] ||
+      (content.match(/<img[^>]+src="([^"]+)"/) || [])[1];
+    return {
+      title: stripHtml(tag(item, 'title')),
+      link: tag(item, 'link'),
+      pubDate: tag(item, 'pubDate'),
+      content,
+      description: tag(item, 'description'),
+      thumbnail: img ? decodeEntities(img) : undefined,
+    };
+  });
+}
+
 async function fetchWeeklyArticles() {
   const feed = `${BASE}/category/ott-analysis/feed/`;
-  const isWeekly = (it) =>
-    /what.?s streaming|what to watch.*week|ott releases|streaming on ott|top ott releases/i.test(
-      it.title
-    );
   let best = [];
-  let lastErr;
-  // rss2json free tier rate-limits (429), especially for large counts.
-  // Try smaller counts with backoff; accept the first result with enough
-  // weekly lists, otherwise keep the best partial result.
-  for (const count of [25, 20, 15, 10, 20, 10]) {
-    try {
-      const url =
-        'https://api.rss2json.com/v1/api.json?rss_url=' +
-        encodeURIComponent(feed) +
-        `&count=${count}`;
-      const data = await fetchJson(url);
-      if (!data || data.status !== 'ok' || !Array.isArray(data.items)) {
-        throw new Error('rss2json returned no items');
-      }
-      const weekly = data.items.filter(isWeekly);
-      if (weekly.length > best.length) best = weekly;
-      if (best.length >= 4) break;
-    } catch (err) {
-      lastErr = err;
-      console.error(`rss2json count=${count} failed:`, err.message);
+  const errors = [];
+
+  // 1) AllOrigins proxy (returns the raw RSS XML, base64-wrapped).
+  //    Binged blocks datacenter IPs directly and rss2json rate-limits
+  //    shared hosting IPs, so this is the most reliable route.
+  try {
+    const url = 'https://api.allorigins.win/get?url=' + encodeURIComponent(feed);
+    const data = await fetchJson(url);
+    let xml = data && data.contents;
+    if (xml && xml.startsWith('data:')) {
+      const b64 = xml.split(',', 2)[1] || '';
+      xml = Buffer.from(b64, 'base64').toString('utf8');
     }
-    await new Promise((r) => setTimeout(r, 5000));
+    if (xml && xml.includes('<item>')) {
+      best = parseRssItems(xml).filter((it) => isWeeklyTitle(it.title));
+    }
+  } catch (err) {
+    errors.push('allorigins: ' + err.message);
   }
-  if (!best.length) throw lastErr || new Error('no weekly articles found');
+
+  // 2) rss2json mirror, smaller counts first (free tier rate-limits).
+  if (best.length < 4) {
+    for (const count of [20, 10]) {
+      try {
+        const url =
+          'https://api.rss2json.com/v1/api.json?rss_url=' +
+          encodeURIComponent(feed) +
+          `&count=${count}`;
+        const data = await fetchJson(url);
+        if (data && data.status === 'ok' && Array.isArray(data.items)) {
+          const weekly = data.items.filter((it) => isWeeklyTitle(it.title));
+          if (weekly.length > best.length) best = weekly;
+          if (best.length >= 4) break;
+        }
+      } catch (err) {
+        errors.push(`rss2json count=${count}: ` + err.message);
+      }
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+  }
+
+  // 3) Direct feed (works from home networks).
+  if (!best.length) {
+    try {
+      const xml = await fetchText(feed, 'application/rss+xml, text/xml, */*');
+      best = parseRssItems(xml).filter((it) => isWeeklyTitle(it.title));
+    } catch (err) {
+      errors.push('direct: ' + err.message);
+    }
+  }
+
+  if (!best.length) throw new Error(errors.join('; ') || 'no weekly articles found');
   return best.slice(0, 6); // latest ~6 weekly lists, newest first
 }
 
