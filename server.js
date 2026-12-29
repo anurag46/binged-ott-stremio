@@ -40,9 +40,11 @@ function catalogDef(type, id, name) {
   };
 }
 
-const manifest = {
+function buildManifest(selectedIds) {
+  const selected = selectedIds && selectedIds.length ? SERVICES.filter((sv) => selectedIds.includes(sv.id)) : SERVICES;
+  return {
   id: 'community.binged.ott',
-  version: '2.0.0',
+  version: '2.1.0',
   name: 'Binged OTT Weekly',
   description:
     "Weekly-updated catalogs of movies & series releasing on each OTT service — Netflix, Prime Video, JioHotstar, ZEE5, SonyLIV, Apple TV+, aha, Sun NXT and more — from Binged.com's weekly OTT lists.",
@@ -53,13 +55,41 @@ const manifest = {
   catalogs: [
     catalogDef('movie', 'weekly-all', 'OTT This Week: All Services'),
     catalogDef('series', 'weekly-all', 'OTT This Week: All Services'),
-    ...SERVICES.flatMap((s) => [
+    ...selected.flatMap((s) => [
       catalogDef('movie', `weekly-${s.id}`, `OTT This Week: ${s.name}`),
       catalogDef('series', `weekly-${s.id}`, `OTT This Week: ${s.name}`),
     ]),
   ],
-  behaviorHints: { configurable: false },
-};
+  behaviorHints: { configurable: true },
+  };
+}
+const manifest = buildManifest(null);
+// Config segment: p-<serviceId,serviceId,...> e.g. p-netflix,prime-video,zee5
+function parsePlatforms(seg) {
+  if (!seg || !seg.startsWith('p-')) return null;
+  const ids = seg.slice(2).split(',').filter((id) => SERVICES.some((sv) => sv.id === id));
+  return ids.length ? ids : null;
+}
+function configurePage(host) {
+  const boxes = SERVICES.map((sv) => `<label style="display:block;margin:8px 0;font-size:18px"><input type="checkbox" class="pf" value="${sv.id}" checked> ${sv.name}</label>`).join('');
+  return `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Binged OTT Weekly — Choose platforms</title></head>
+<body style="font-family:sans-serif;max-width:520px;margin:24px auto;padding:0 16px">
+<h2>Binged OTT Weekly</h2><p>Tick only the platforms you want. Only those rows will show in Stremio, and All Services will only include them.</p>
+${boxes}
+<p><button id="all" type="button">Select all</button> <button id="none" type="button">Clear all</button></p>
+<p><a id="install" href="#" style="display:inline-block;background:#7b5bf5;color:#fff;padding:12px 20px;border-radius:8px;text-decoration:none;font-size:18px">Install in Stremio</a></p>
+<p>Or copy manifest link:<br><input id="link" readonly style="width:100%;padding:10px" onclick="this.select()"></p>
+<script>
+function upd(){var ids=[...document.querySelectorAll('.pf:checked')].map(x=>x.value);
+ var url='https://${host}/p-'+ids.join(',')+'/manifest.json';
+ document.getElementById('link').value=ids.length?url:'Tick at least one platform';
+ document.getElementById('install').href=ids.length?('stremio://'+url.replace('https://','')):'#';}
+document.querySelectorAll('.pf').forEach(x=>x.onchange=upd);
+document.getElementById('all').onclick=()=>{document.querySelectorAll('.pf').forEach(x=>x.checked=true);upd();};
+document.getElementById('none').onclick=()=>{document.querySelectorAll('.pf').forEach(x=>x.checked=false);upd();};
+upd();
+</script></body></html>`;
+}
 
 const cache = new Map();
 const inflight = new Map();
@@ -349,14 +379,20 @@ function sendJson(res, obj, status = 200) {
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, `http://${req.headers.host}`);
-    const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+    let parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+    const selectedPlatforms = parsePlatforms(parts[0]);
+    if (selectedPlatforms) parts = parts.slice(1);
 
+    if (parts[0] === 'configure') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(configurePage(req.headers.host));
+    }
     if (url.pathname === '/') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       return res.end(
         `<h1>Binged OTT Weekly — Stremio addon</h1>` +
           `<p>Install in Stremio with this manifest URL:</p>` +
-          `<code>https://${req.headers.host}/manifest.json</code>` +
+          `<code>https://${req.headers.host}/manifest.json</code></p><p>Choose platforms: <a href="/configure">/configure</a></p><p>` +
           `<p>Weekly-updated catalogs per OTT service, from ` +
           `<a href="https://www.binged.com">Binged.com</a>'s weekly lists. No video is hosted.</p>`
       );
@@ -380,7 +416,7 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
-    if (parts[0] === 'manifest.json') return sendJson(res, manifest);
+    if (parts[0] === 'manifest.json') return sendJson(res, buildManifest(selectedPlatforms));
 
     // /catalog/<type>/weekly-<service>.json[/search=x&skip=0.json]
     if (parts[0] === 'catalog' && parts[2]) {
@@ -394,7 +430,7 @@ const server = http.createServer(async (req, res) => {
       const entries = await fetchWeeklyEntries();
       const metas = entries
         .filter((e) => e.type === type)
-        .filter((e) => serviceId === 'all' || e._service === serviceId)
+        .filter((e) => serviceId === 'all' ? (!selectedPlatforms || selectedPlatforms.includes(e._service)) : e._service === serviceId)
         .filter((e) => !search || e.name.toLowerCase().includes(search))
         .slice(skip, skip + 100)
         .map(({ _service, _articleLink, ...meta }) => meta);

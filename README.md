@@ -40,3 +40,10 @@ https://binged-ott-stremio.onrender.com/manifest.json
 Deployed free on Render from this repo (build: `npm install`,
 start: `npm start`). Free instances sleep when idle, so first load can
 take about a minute.
+
+## Choose platforms (v2.1.0)
+
+Open https://binged-ott-stremio.onrender.com/configure, tick only the
+platforms you want, then Install in Stremio (or copy the manifest link).
+Only the ticked platform rows appear, and All Services only includes them.
+Remove the old addon in Stremio first if rows duplicate.
