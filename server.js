@@ -9,7 +9,7 @@ const http = require('http');
 
 const PORT = process.env.PORT || 7000;
 const BASE = process.env.BINGED_BASE || 'https://www.binged.com';
-const CACHE_MS = 6 * 60 * 60 * 1000; // weekly data: refresh every 6 hours
+const CACHE_MS = 12 * 60 * 60 * 1000; // weekly data: refresh every 12 hours
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
   '(KHTML, like Gecko) Chrome/120.0 Safari/537.36';
@@ -62,20 +62,28 @@ const manifest = {
 };
 
 const cache = new Map();
+const inflight = new Map();
 async function cached(key, fn) {
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
-  try {
-    const value = await fn();
-    cache.set(key, { at: Date.now(), value });
-    return value;
-  } catch (err) {
-    if (hit) {
-      console.error('refresh failed, serving stale cache:', err.message);
-      return hit.value;
+  if (inflight.has(key)) return inflight.get(key);
+  const promise = (async () => {
+    try {
+      const value = await fn();
+      cache.set(key, { at: Date.now(), value });
+      return value;
+    } catch (err) {
+      if (hit) {
+        console.error('refresh failed, serving stale cache:', err.message);
+        return hit.value;
+      }
+      throw err;
+    } finally {
+      inflight.delete(key);
     }
-    throw err;
-  }
+  })();
+  inflight.set(key, promise);
+  return promise;
 }
 
 async function fetchText(url, accept) {
@@ -113,31 +121,36 @@ function slugify(s) {
 // Binged's firewall blocks many datacenter IPs, so rss2json is primary.
 async function fetchWeeklyArticles() {
   const feed = `${BASE}/category/ott-analysis/feed/`;
-  let data;
+  const isWeekly = (it) =>
+    /what.?s streaming|what to watch.*week|ott releases|streaming on ott|top ott releases/i.test(
+      it.title
+    );
+  let best = [];
   let lastErr;
-  for (const count of [40, 25, 40]) {
+  // rss2json free tier rate-limits (429), especially for large counts.
+  // Try smaller counts with backoff; accept the first result with enough
+  // weekly lists, otherwise keep the best partial result.
+  for (const count of [25, 20, 15, 10, 20, 10]) {
     try {
       const url =
         'https://api.rss2json.com/v1/api.json?rss_url=' +
         encodeURIComponent(feed) +
         `&count=${count}`;
-      data = await fetchJson(url);
-      if (data && data.status === 'ok') break;
-      throw new Error('rss2json status not ok');
+      const data = await fetchJson(url);
+      if (!data || data.status !== 'ok' || !Array.isArray(data.items)) {
+        throw new Error('rss2json returned no items');
+      }
+      const weekly = data.items.filter(isWeekly);
+      if (weekly.length > best.length) best = weekly;
+      if (best.length >= 4) break;
     } catch (err) {
       lastErr = err;
-      await new Promise((r) => setTimeout(r, 3000));
+      console.error(`rss2json count=${count} failed:`, err.message);
     }
+    await new Promise((r) => setTimeout(r, 5000));
   }
-  if (!data || data.status !== 'ok') throw lastErr || new Error('rss2json failed');
-  if (!data || data.status !== 'ok' || !Array.isArray(data.items)) {
-    throw new Error('rss2json returned no items');
-  }
-  return data.items
-    .filter((it) =>
-      /what.?s streaming|what to watch.*week|ott releases|streaming on ott|top ott releases/i.test(it.title)
-    )
-    .slice(0, 6); // latest ~6 weekly lists, newest first
+  if (!best.length) throw lastErr || new Error('no weekly articles found');
+  return best.slice(0, 6); // latest ~6 weekly lists, newest first
 }
 
 // ---- Parse one weekly article into title entries ----
@@ -358,6 +371,9 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, { error: String((err && err.message) || err) }, 500);
   }
 });
+
+// Warm the cache on startup so the first catalog request is fast.
+fetchWeeklyEntries().catch((err) => console.error('warm-up failed:', err.message));
 
 server.listen(PORT, () => {
   console.log(`Binged OTT Weekly addon listening on http://127.0.0.1:${PORT}/manifest.json`);
