@@ -1,87 +1,90 @@
-// Binged for Stremio — a catalog addon built on Binged.com's public
-// WordPress REST API (with RSS fallback). It surfaces Binged's latest OTT
-// news, reviews and "what's streaming" guides inside Stremio and links
-// back to the article. It does not host or provide any video streams.
+// Binged OTT Weekly — Stremio catalog addon.
+// Builds weekly-updated catalogs of actual movies/series releasing on each
+// OTT service (Netflix, Prime Video, JioHotstar, ZEE5, SonyLIV, Apple TV+,
+// aha, Sun NXT, Lionsgate Play) from Binged.com's weekly "What's Streaming
+// on OTT This Week" lists. Titles are resolved to IMDb ids via Cinemeta so
+// other addons can provide metadata/streams. No video is hosted here.
 
 const http = require('http');
 
 const PORT = process.env.PORT || 7000;
 const BASE = process.env.BINGED_BASE || 'https://www.binged.com';
-const API = `${BASE}/wp-json/wp/v2`;
-const CACHE_MS = 15 * 60 * 1000;
+const CACHE_MS = 6 * 60 * 60 * 1000; // weekly data: refresh every 6 hours
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' +
   '(KHTML, like Gecko) Chrome/120.0 Safari/537.36';
 
+const SERVICES = [
+  { id: 'netflix', name: 'Netflix', match: /\bnetflix\b/i },
+  { id: 'prime-video', name: 'Prime Video', match: /prime video|amazon prime/i },
+  { id: 'jiohotstar', name: 'JioHotstar', match: /jio\s?hotstar|disney\+?\s?hotstar|\bhotstar\b/i },
+  { id: 'zee5', name: 'ZEE5', match: /\bzee5\b/i },
+  { id: 'sonyliv', name: 'SonyLIV', match: /sony\s?liv/i },
+  { id: 'apple-tv', name: 'Apple TV+', match: /apple tv/i },
+  { id: 'aha', name: 'aha', match: /\baha\b/i },
+  { id: 'sun-nxt', name: 'Sun NXT', match: /sun\s?nxt/i },
+  { id: 'lionsgate-play', name: 'Lionsgate Play', match: /lionsgate/i },
+  { id: 'mx-player', name: 'MX Player', match: /mx player|amazon mx/i },
+  { id: 'etv-win', name: 'ETV Win', match: /etv win/i },
+];
+
+function catalogDef(type, id, name) {
+  return {
+    type,
+    id,
+    name,
+    extra: [
+      { name: 'search', isRequired: false },
+      { name: 'skip', isRequired: false },
+    ],
+  };
+}
+
 const manifest = {
   id: 'community.binged.ott',
-  version: '1.0.0',
-  name: 'Binged OTT',
+  version: '2.0.0',
+  name: 'Binged OTT Weekly',
   description:
-    "Latest OTT news, reviews and what's-streaming guides from Binged.com (Indian & regional OTT coverage). Opens the full article on Binged.",
+    "Weekly-updated catalogs of movies & series releasing on each OTT service — Netflix, Prime Video, JioHotstar, ZEE5, SonyLIV, Apple TV+, aha, Sun NXT and more — from Binged.com's weekly OTT lists.",
   logo: 'https://www.binged.com/favicon.ico',
   resources: ['catalog', 'meta', 'stream'],
-  types: ['movie'],
+  types: ['movie', 'series'],
   idPrefixes: ['binged:'],
   catalogs: [
-    {
-      type: 'movie',
-      id: 'binged-latest',
-      name: 'Binged: Latest OTT',
-      extra: [
-        { name: 'search', isRequired: false },
-        { name: 'skip', isRequired: false },
-      ],
-    },
-    {
-      type: 'movie',
-      id: 'binged-reviews',
-      name: 'Binged: Reviews',
-      extra: [
-        { name: 'search', isRequired: false },
-        { name: 'skip', isRequired: false },
-      ],
-    },
-    {
-      type: 'movie',
-      id: 'binged-streaming-guides',
-      name: "Binged: What's Streaming",
-      extra: [
-        { name: 'search', isRequired: false },
-        { name: 'skip', isRequired: false },
-      ],
-    },
+    catalogDef('movie', 'weekly-all', 'OTT This Week: All Services'),
+    catalogDef('series', 'weekly-all', 'OTT This Week: All Services'),
+    ...SERVICES.flatMap((s) => [
+      catalogDef('movie', `weekly-${s.id}`, `OTT This Week: ${s.name}`),
+      catalogDef('series', `weekly-${s.id}`, `OTT This Week: ${s.name}`),
+    ]),
   ],
   behaviorHints: { configurable: false },
-};
-
-// Catalog id -> WordPress category slug / search term.
-const CATALOGS = {
-  'binged-latest': {},
-  'binged-reviews': { categorySlug: 'reviews' },
-  'binged-streaming-guides': {
-    categorySlug: 'ott-analysis',
-    titleFilter: /streaming|what to watch|ott.*week|week.*ott/i,
-  },
 };
 
 const cache = new Map();
 async function cached(key, fn) {
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
-  const value = await fn();
-  cache.set(key, { at: Date.now(), value });
-  return value;
+  try {
+    const value = await fn();
+    cache.set(key, { at: Date.now(), value });
+    return value;
+  } catch (err) {
+    if (hit) {
+      console.error('refresh failed, serving stale cache:', err.message);
+      return hit.value;
+    }
+    throw err;
+  }
 }
 
 async function fetchText(url, accept) {
   const res = await fetch(url, {
     headers: { 'User-Agent': UA, Accept: accept, 'Accept-Language': 'en-IN,en;q=0.9' },
   });
-  if (!res.ok) throw new Error(`Binged ${res.status} for ${url}`);
+  if (!res.ok) throw new Error(`${res.status} for ${url}`);
   return res.text();
 }
-
 async function fetchJson(url) {
   return JSON.parse(await fetchText(url, 'application/json'));
 }
@@ -99,224 +102,172 @@ function decodeEntities(s = '') {
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>');
 }
-
 function stripHtml(html = '') {
-  return decodeEntities(html.replace(/<[^>]*>/g, ' '))
-    .replace(/\s+/g, ' ')
-    .trim();
+  return decodeEntities(html.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+}
+function slugify(s) {
+  return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 }
 
-function slugFromLink(link) {
-  try {
-    const parts = new URL(link).pathname.split('/').filter(Boolean);
-    return parts[parts.length - 1] || link;
-  } catch {
-    return link;
+// ---- Fetch Binged weekly articles (full content) via rss2json mirror ----
+// Binged's firewall blocks many datacenter IPs, so rss2json is primary.
+async function fetchWeeklyArticles() {
+  const feed = `${BASE}/category/ott-analysis/feed/`;
+  let data;
+  let lastErr;
+  for (const count of [40, 25, 40]) {
+    try {
+      const url =
+        'https://api.rss2json.com/v1/api.json?rss_url=' +
+        encodeURIComponent(feed) +
+        `&count=${count}`;
+      data = await fetchJson(url);
+      if (data && data.status === 'ok') break;
+      throw new Error('rss2json status not ok');
+    } catch (err) {
+      lastErr = err;
+      await new Promise((r) => setTimeout(r, 3000));
+    }
   }
-}
-
-// Normalized post: { slug, date, link, title, excerpt, poster }
-function normalizeWpPost(post) {
-  const media = post._embedded && post._embedded['wp:featuredmedia'];
-  let poster;
-  if (media && media[0]) {
-    const sizes = (media[0].media_details && media[0].media_details.sizes) || {};
-    poster =
-      (sizes.medium_large && sizes.medium_large.source_url) ||
-      (sizes.large && sizes.large.source_url) ||
-      media[0].source_url;
-  }
-  return {
-    slug: post.slug,
-    date: post.date,
-    link: post.link,
-    title: stripHtml(post.title && post.title.rendered),
-    excerpt: stripHtml(post.excerpt && post.excerpt.rendered),
-    poster,
-  };
-}
-
-function parseRss(xml) {
-  const items = xml.match(/<item>[\s\S]*?<\/item>/g) || [];
-  const tag = (item, name) => {
-    const m = item.match(new RegExp(`<${name}[^>]*>([\\s\\S]*?)</${name}>`));
-    return m ? decodeEntities(m[1]).trim() : '';
-  };
-  return items.map((item) => {
-    const link = tag(item, 'link');
-    const content = tag(item, 'content:encoded');
-    const img =
-      (item.match(/<media:content[^>]+url="([^"]+)"/) || [])[1] ||
-      (content.match(/<img[^>]+src="([^"]+)"/) || [])[1];
-    return {
-      slug: slugFromLink(link),
-      date: tag(item, 'pubDate'),
-      link,
-      title: stripHtml(tag(item, 'title')),
-      excerpt: stripHtml(tag(item, 'description')),
-      poster: img ? decodeEntities(img) : undefined,
-    };
-  });
-}
-
-async function categoryId(slug) {
-  return cached(`cat:${slug}`, async () => {
-    const cats = await fetchJson(`${API}/categories?slug=${encodeURIComponent(slug)}`);
-    return Array.isArray(cats) && cats[0] ? cats[0].id : null;
-  });
-}
-
-async function fetchPostsViaApi({ conf, search, skip, perPage }) {
-  const params = new URLSearchParams({
-    per_page: String(perPage),
-    offset: String(skip),
-    _embed: 'wp:featuredmedia',
-    _fields: 'id,slug,date,link,title,excerpt,_embedded',
-  });
-  if (search) params.set('search', search);
-  if (conf.categorySlug) {
-    const id = await categoryId(conf.categorySlug);
-    if (id) params.set('categories', String(id));
-  }
-  const posts = await fetchJson(`${API}/posts?${params}`);
-  return (posts || []).map(normalizeWpPost);
-}
-
-async function fetchPostsViaRss({ conf, search, skip, perPage }) {
-  let url;
-  if (search) url = `${BASE}/?s=${encodeURIComponent(search)}&feed=rss2`;
-  else if (conf.categorySlug) url = `${BASE}/category/${conf.categorySlug}/feed/`;
-  else url = `${BASE}/feed/`;
-  const xml = await fetchText(url, 'application/rss+xml, text/xml, */*');
-  return parseRss(xml).slice(skip, skip + perPage);
-}
-
-// Binged's firewall blocks many datacenter IPs (403 on wp-json and /feed/),
-// so the primary source is the public rss2json mirror of Binged's RSS feeds,
-// which works from any host. Direct API/RSS remain as fallbacks.
-async function fetchPostsViaRss2Json({ conf, search, skip, perPage }) {
-  let feed;
-  if (search) feed = `${BASE}/?s=${encodeURIComponent(search)}&feed=rss2`;
-  else if (conf.categorySlug) feed = `${BASE}/category/${conf.categorySlug}/feed/`;
-  else feed = `${BASE}/feed/`;
-  const url =
-    'https://api.rss2json.com/v1/api.json?rss_url=' +
-    encodeURIComponent(feed) +
-    `&count=${Math.min(skip + perPage, 100)}`;
-  const data = await fetchJson(url);
+  if (!data || data.status !== 'ok') throw lastErr || new Error('rss2json failed');
   if (!data || data.status !== 'ok' || !Array.isArray(data.items)) {
     throw new Error('rss2json returned no items');
   }
-  return data.items.slice(skip, skip + perPage).map((item) => ({
-    slug: slugFromLink(item.link),
-    date: item.pubDate,
-    link: item.link,
-    title: stripHtml(item.title),
-    excerpt: stripHtml(item.description).replace(/\s*The post .* appeared first on Binged\s*\.?$/i, ''),
-    poster: item.thumbnail || undefined,
-  }));
+  return data.items
+    .filter((it) =>
+      /what.?s streaming|what to watch.*week|ott releases|streaming on ott|top ott releases/i.test(it.title)
+    )
+    .slice(0, 6); // latest ~6 weekly lists, newest first
 }
 
-async function fetchCatalogPosts(catalogId, skip, perPage) {
-  const conf = CATALOGS[catalogId] || {};
-  const key = `posts:${catalogId}:${skip}:${perPage}`;
-  return cached(key, async () => {
-    let posts;
+// ---- Parse one weekly article into title entries ----
+// Format: <p><strong>Title</strong></p><p>... premieres on <date> on <Service>.</p>
+function parseArticle(item) {
+  const html = item.content || item.description || '';
+  const paras = [...html.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/gi)].map((m) => m[1]);
+  const entries = [];
+  for (let i = 0; i < paras.length; i++) {
+    const strong = paras[i].match(/<strong[^>]*>([\s\S]*?)<\/strong>/i);
+    if (!strong) continue;
+    // Heading paragraphs are mostly just the bold title.
+    if (stripHtml(paras[i]).length > stripHtml(strong[1]).length + 4) continue;
+    let rawTitle = stripHtml(strong[1]).replace(/^\d+\.\s*/, '').trim();
+    if (!rawTitle || rawTitle.length < 2 || rawTitle.length > 100) continue;
+    if (/^our verdict/i.test(rawTitle)) continue;
+    let body = stripHtml(paras[i + 1] || '');
+    if (/^streaming on:/i.test(body)) {
+      body = body + '. ' + stripHtml(paras[i + 2] || '');
+    }
+    if (!body || /^the post /i.test(body)) continue;
+    // Title may carry "(December 22, JioHotstar)".
+    const paren = rawTitle.match(/\(([^)]*)\)\s*$/);
+    const haystack = rawTitle + '. ' + body;
+    const service = SERVICES.find((sv) => sv.match.test(haystack));
+    if (!service) continue;
+    if (paren && SERVICES.some((sv) => sv.match.test(paren[1]))) {
+      rawTitle = rawTitle.replace(/\s*\([^)]*\)\s*$/, '').trim();
+    }
+    const dateMatch = haystack.match(
+      /\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2})(?:st|nd|rd|th)?\b/i
+    );
+    const isSeries =
+      /\bseason\s*\d|\bseries\b|\bepisodes?\b/i.test(rawTitle + ' ' + body) &&
+      !/\bfilm\b|\bmovie\b/i.test(body.slice(-160));
+    entries.push({
+      title: rawTitle,
+      cleanTitle: rawTitle
+        .replace(/\s*season\s*\d+.*$/i, '')
+        .replace(/\s*part\s*\d+.*$/i, '')
+        .trim(),
+      service: service.id,
+      serviceName: service.name,
+      releaseText: dateMatch ? `${dateMatch[1]} ${dateMatch[2]}` : undefined,
+      description: body.replace(/^streaming on:[^.]*\.\s*/i, ''),
+      guessedType: isSeries ? 'series' : 'movie',
+      articleLink: item.link,
+      articleDate: item.pubDate,
+      poster: item.thumbnail || undefined,
+    });
+  }
+  return entries;
+}
+
+// ---- Resolve title to IMDb id via Cinemeta ----
+function norm(s) {
+  return s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+async function resolveTitle(entry) {
+  const types = entry.guessedType === 'series' ? ['series', 'movie'] : ['movie', 'series'];
+  for (const type of types) {
     try {
-      posts = await fetchPostsViaRss2Json({ conf, skip: 0, perPage: 100 });
+      const url = `https://v3-cinemeta.strem.io/catalog/${type}/top/search=${encodeURIComponent(
+        entry.cleanTitle
+      )}.json`;
+      const data = await fetchJson(url);
+      const metas = (data && data.metas) || [];
+      const exact = metas.find((x) => norm(x.name) === norm(entry.cleanTitle));
+      const pick = exact || null;
+      if (pick) {
+        return {
+          id: pick.id,
+          type: pick.type || type,
+          name: entry.title,
+          poster: pick.poster,
+          posterShape: 'poster',
+          releaseInfo: pick.releaseInfo,
+          description: `${entry.serviceName}${entry.releaseText ? ' • ' + entry.releaseText : ''}\n\n${entry.description}`,
+          genres: [entry.serviceName],
+        };
+      }
     } catch (err) {
-      console.error('rss2json failed, trying WP API:', err.message);
-      try {
-        posts = await fetchPostsViaApi({ conf, skip: 0, perPage: 100 });
-      } catch (apiErr) {
-        console.error('WP API failed, trying RSS:', apiErr.message);
-        posts = await fetchPostsViaRss({ conf, skip: 0, perPage: 100 });
+      console.error('cinemeta lookup failed:', entry.cleanTitle, err.message);
+    }
+  }
+  // Unresolved: keep it with a binged: id so it still shows in the catalog.
+  return {
+    id: `binged:${slugify(entry.title)}`,
+    type: entry.guessedType,
+    name: entry.title,
+    poster: entry.poster,
+    posterShape: 'landscape',
+    description: `${entry.serviceName}${entry.releaseText ? ' • ' + entry.releaseText : ''}\n\n${entry.description}`,
+    genres: [entry.serviceName],
+    _articleLink: entry.articleLink,
+  };
+}
+
+async function fetchWeeklyEntries() {
+  return cached('weekly-entries', async () => {
+    const articles = await fetchWeeklyArticles();
+    const seen = new Set();
+    const raw = [];
+    for (const article of articles) {
+      for (const entry of parseArticle(article)) {
+        const key = norm(entry.cleanTitle) + '|' + entry.service;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        raw.push(entry);
       }
     }
-    if (conf.titleFilter) {
-      const filtered = posts.filter((p) => conf.titleFilter.test(p.title));
-      if (filtered.length >= 5) posts = filtered;
+    // Resolve in small parallel batches.
+    const resolved = [];
+    for (let i = 0; i < raw.length; i += 8) {
+      resolved.push(...(await Promise.all(raw.slice(i, i + 8).map(resolveTitle))));
     }
-    return posts.slice(skip, skip + perPage);
+    // Attach service id for filtering (not part of meta preview output).
+    resolved.forEach((meta, i) => {
+      meta._service = raw[i].service;
+    });
+    console.log(`Weekly entries: ${resolved.length} from ${articles.length} articles`);
+    return resolved;
   });
-}
-
-async function fetchPosts({ catalogId, search, skip = 0, perPage = 50 }) {
-  if (!search) return fetchCatalogPosts(catalogId, skip, perPage);
-  // rss2json rate-limits brand-new search feeds without an API key, so
-  // search locally across the three catalogs (recent ~100 articles each).
-  const all = (
-    await Promise.all(
-      Object.keys(CATALOGS).map((id) => fetchCatalogPosts(id, 0, 100).catch(() => []))
-    )
-  ).flat();
-  const seen = new Set();
-  const term = search.toLowerCase();
-  return all
-    .filter((p) => {
-      if (seen.has(p.slug)) return false;
-      seen.add(p.slug);
-      return (p.title + ' ' + p.excerpt).toLowerCase().includes(term);
-    })
-    .slice(skip, skip + perPage);
-}
-
-async function fetchPostBySlug(slug) {
-  return cached(`post:${slug}`, async () => {
-    try {
-      const params = new URLSearchParams({
-        slug,
-        _embed: 'wp:featuredmedia',
-        _fields: 'id,slug,date,link,title,excerpt,_embedded',
-      });
-      const posts = await fetchJson(`${API}/posts?${params}`);
-      if (Array.isArray(posts) && posts[0]) return normalizeWpPost(posts[0]);
-    } catch (err) {
-      console.error('WP API lookup failed:', err.message);
-    }
-    try {
-      const all = (
-        await Promise.all(
-          Object.keys(CATALOGS).map((id) => fetchCatalogPosts(id, 0, 100).catch(() => []))
-        )
-      ).flat();
-      const match = all.find((p) => p.slug === slug);
-      if (match) return match;
-    } catch (err) {
-      console.error('catalog lookup failed:', err.message);
-    }
-    // Fallback: reconstruct the article link from the slug. Binged URLs are
-    // /<category>/<slug>/, so link to a site search for the slug instead of
-    // guessing a category — the stream/meta still resolve.
-    return {
-      slug,
-      date: undefined,
-      link: `${BASE}/?s=${encodeURIComponent(slug.replace(/-/g, ' '))}`,
-      title: slug.replace(/-/g, ' '),
-      excerpt: 'Open on Binged.com',
-      poster: undefined,
-    };
-  });
-}
-
-function toMetaPreview(post) {
-  const year = post.date ? new Date(post.date).getFullYear() : NaN;
-  return {
-    id: `binged:${post.slug}`,
-    type: 'movie',
-    name: post.title,
-    poster: post.poster,
-    posterShape: 'landscape',
-    description: post.excerpt,
-    releaseInfo: Number.isFinite(year) ? String(year) : undefined,
-  };
 }
 
 function sendJson(res, obj, status = 200) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
-    'Cache-Control': 'public, max-age=900',
+    'Cache-Control': 'public, max-age=3600',
   });
   res.end(JSON.stringify(obj));
 }
@@ -329,77 +280,75 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       return res.end(
-        `<h1>Binged OTT — Stremio addon</h1>` +
+        `<h1>Binged OTT Weekly — Stremio addon</h1>` +
           `<p>Install in Stremio with this manifest URL:</p>` +
-          `<code>http://${req.headers.host}/manifest.json</code>` +
-          `<p>Catalogs: Latest OTT, Reviews, What's Streaming guides from ` +
-          `<a href="https://www.binged.com">Binged.com</a>. Articles open on Binged; no video is hosted.</p>`
+          `<code>https://${req.headers.host}/manifest.json</code>` +
+          `<p>Weekly-updated catalogs per OTT service, from ` +
+          `<a href="https://www.binged.com">Binged.com</a>'s weekly lists. No video is hosted.</p>`
       );
     }
 
     if (parts[0] === 'health') {
       try {
-        const posts = await fetchPosts({ catalogId: 'binged-latest', perPage: 1 });
-        return sendJson(res, { ok: true, sample: posts[0] || null });
-      } catch (err) {
-        // Still 200 so host health checks pass; `ok:false` tells the owner
-        // Binged is unreachable from this host.
-        return sendJson(res, {
-          ok: false,
-          error: String((err && err.message) || err),
-          hint:
-            'Binged may be blocking this host/IP (403). Run the addon from a home network or a different host.',
+        const entries = await fetchWeeklyEntries();
+        const byService = {};
+        entries.forEach((e) => {
+          byService[e._service] = (byService[e._service] || 0) + 1;
         });
+        return sendJson(res, {
+          ok: entries.length > 0,
+          total: entries.length,
+          byService,
+          sample: entries.slice(0, 3).map((e) => e.name),
+        });
+      } catch (err) {
+        return sendJson(res, { ok: false, error: String((err && err.message) || err) });
       }
     }
 
     if (parts[0] === 'manifest.json') return sendJson(res, manifest);
 
-    // /catalog/movie/<catalogId>.json  or  /catalog/movie/<id>/search=x&skip=50.json
-    if (parts[0] === 'catalog' && parts[1] === 'movie' && parts[2]) {
+    // /catalog/<type>/weekly-<service>.json[/search=x&skip=0.json]
+    if (parts[0] === 'catalog' && parts[2]) {
+      const type = parts[1];
       const catalogId = parts[2].replace(/\.json$/, '');
-      if (!CATALOGS[catalogId]) return sendJson(res, { metas: [] });
       const extra = parts[3] ? parts[3].replace(/\.json$/, '') : '';
       const extraParams = new URLSearchParams(extra);
-      const posts = await fetchPosts({
-        catalogId,
-        search: extraParams.get('search') || undefined,
-        skip: Number(extraParams.get('skip') || 0),
-      });
-      return sendJson(res, { metas: posts.map(toMetaPreview) });
+      const search = (extraParams.get('search') || '').toLowerCase();
+      const skip = Number(extraParams.get('skip') || 0);
+      const serviceId = catalogId.replace(/^weekly-/, '');
+      const entries = await fetchWeeklyEntries();
+      const metas = entries
+        .filter((e) => e.type === type)
+        .filter((e) => serviceId === 'all' || e._service === serviceId)
+        .filter((e) => !search || e.name.toLowerCase().includes(search))
+        .slice(skip, skip + 100)
+        .map(({ _service, _articleLink, ...meta }) => meta);
+      return sendJson(res, { metas });
     }
 
-    // /meta/movie/binged:<slug>.json
-    if (parts[0] === 'meta' && parts[1] === 'movie' && parts[2]) {
-      const slug = parts[2].replace(/\.json$/, '').replace(/^binged:/, '');
-      const post = await fetchPostBySlug(slug);
-      const preview = toMetaPreview(post);
-      return sendJson(res, {
-        meta: {
-          ...preview,
-          background: preview.poster,
-          released:
-            post.date && !Number.isNaN(Date.parse(post.date))
-              ? new Date(post.date).toISOString()
-              : undefined,
-          links: [{ name: 'Read on Binged.com', category: 'Binged', url: post.link }],
-        },
-      });
-    }
-
-    // /stream/movie/binged:<slug>.json — external link to the article,
-    // where Binged lists where the title is streaming.
-    if (parts[0] === 'stream' && parts[1] === 'movie' && parts[2]) {
-      const slug = parts[2].replace(/\.json$/, '').replace(/^binged:/, '');
-      const post = await fetchPostBySlug(slug);
-      return sendJson(res, {
-        streams: [
-          {
-            name: 'Binged',
-            title: 'Read the article / where to watch on Binged.com',
-            externalUrl: post.link,
+    // Meta/stream only for unresolved binged: ids; tt ids are served by
+    // Cinemeta and the user's other addons.
+    if ((parts[0] === 'meta' || parts[0] === 'stream') && parts[2]) {
+      const id = parts[2].replace(/\.json$/, '');
+      const entries = await fetchWeeklyEntries().catch(() => []);
+      const entry = entries.find((e) => e.id === id);
+      if (!entry) return sendJson(res, parts[0] === 'meta' ? { meta: null } : { streams: [] });
+      const { _service, _articleLink, ...meta } = entry;
+      if (parts[0] === 'meta') {
+        return sendJson(res, {
+          meta: {
+            ...meta,
+            links: _articleLink
+              ? [{ name: 'Binged weekly list', category: 'Binged', url: _articleLink }]
+              : [],
           },
-        ],
+        });
+      }
+      return sendJson(res, {
+        streams: _articleLink
+          ? [{ name: 'Binged', title: 'Where to watch (Binged weekly list)', externalUrl: _articleLink }]
+          : [],
       });
     }
 
@@ -411,5 +360,5 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, () => {
-  console.log(`Binged Stremio addon listening on http://127.0.0.1:${PORT}/manifest.json`);
+  console.log(`Binged OTT Weekly addon listening on http://127.0.0.1:${PORT}/manifest.json`);
 });

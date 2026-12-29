@@ -1,1 +1,13 @@
-{"description":"Stremio catalog addon for Binged.com OTT news, reviews and what's-streaming guides","engines":{"node":">=18"},"license":"MIT","main":"server.js","name":"stremio-binged-addon","scripts":{"start":"node server.js"},"version":"1.0.0"}
+{
+  "description": "Weekly-updated Stremio catalogs per OTT service (Netflix, Prime Video, JioHotstar, ZEE5, SonyLIV, Apple TV+, aha, Sun NXT) from Binged.com weekly lists",
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT",
+  "main": "server.js",
+  "name": "stremio-binged-addon",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "version": "2.0.0"
+}
