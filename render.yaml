@@ -1,0 +1,7 @@
+services:
+  - type: web
+    name: binged-ott-stremio
+    env: node
+    plan: free
+    buildCommand: "echo no build needed"
+    startCommand: npm start
