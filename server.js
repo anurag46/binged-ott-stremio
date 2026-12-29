@@ -168,8 +168,8 @@ async function fetchWeeklyArticles() {
   }
 
   // 2) rss2json mirror, smaller counts first (free tier rate-limits).
-  if (best.length < 4) {
-    for (const count of [20, 10]) {
+  if (best.length < 6) {
+    for (const count of [25, 20, 10]) {
       try {
         const url =
           'https://api.rss2json.com/v1/api.json?rss_url=' +
@@ -178,8 +178,10 @@ async function fetchWeeklyArticles() {
         const data = await fetchJson(url);
         if (data && data.status === 'ok' && Array.isArray(data.items)) {
           const weekly = data.items.filter((it) => isWeeklyTitle(it.title));
-          if (weekly.length > best.length) best = weekly;
-          if (best.length >= 4) break;
+          const seenLinks = new Set(best.map((it) => it.link));
+          best = best.concat(weekly.filter((it) => !seenLinks.has(it.link)));
+          best.sort((a, b) => new Date(b.pubDate) - new Date(a.pubDate));
+          if (best.length >= 6) break;
         }
       } catch (err) {
         errors.push(`rss2json count=${count}: ` + err.message);
@@ -300,7 +302,17 @@ async function resolveTitle(entry) {
 
 async function fetchWeeklyEntries() {
   return cached('weekly-entries', async () => {
-    const articles = await fetchWeeklyArticles();
+    let articles;
+    try {
+      articles = await fetchWeeklyArticles();
+    } catch (err) {
+      console.error('live fetch failed, using snapshot:', err.message);
+      const snapshot = require('./data.json');
+      if (Array.isArray(snapshot.entries) && snapshot.entries.length) {
+        return snapshot.entries;
+      }
+      throw err;
+    }
     const seen = new Set();
     const raw = [];
     for (const article of articles) {
@@ -421,9 +433,12 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-// Warm the cache on startup so the first catalog request is fast.
-fetchWeeklyEntries().catch((err) => console.error('warm-up failed:', err.message));
+if (require.main === module) {
+  // Warm the cache on startup so the first catalog request is fast.
+  fetchWeeklyEntries().catch((err) => console.error('warm-up failed:', err.message));
+  server.listen(PORT, () => {
+    console.log(`Binged OTT Weekly addon listening on http://127.0.0.1:${PORT}/manifest.json`);
+  });
+}
 
-server.listen(PORT, () => {
-  console.log(`Binged OTT Weekly addon listening on http://127.0.0.1:${PORT}/manifest.json`);
-});
+module.exports = { fetchWeeklyEntries };
