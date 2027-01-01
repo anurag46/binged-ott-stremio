@@ -1,5 +1,5 @@
 {
- "updatedAt": "2026-12-31T11:23:49.775Z",
+ "updatedAt": "2027-01-01T11:36:15.396Z",
  "entries": [
   {
    "id": "binged:one-night-in-idaho-catching-a-killer",
@@ -14,15 +14,16 @@
    "_service": "prime-video"
   },
   {
-   "id": "binged:making-magic-behind-the-scenes-of-harry-potter",
+   "id": "tt54175899",
    "type": "series",
    "name": "Making Magic: Behind the Scenes of Harry Potter",
-   "posterShape": "landscape",
+   "poster": "https://images.metahub.space/poster/small/tt54175899/img",
+   "posterShape": "poster",
+   "releaseInfo": "2026",
    "description": "JioHotstar • December 29\n\nThis eight-part documentary series takes viewers behind the scenes of the new Harry Potter television adaptation. It explores how the production team recreated the wizarding world and brought the famous story to television once again. The series also introduces the young actors playing the three central characters, including Dominic McLaughlin as Harry Potter, Arabella Stanton as Hermione Granger and Alastair Stout as Ron Weasley. Making Magic: Behind the Scenes of Harry Potter arrives on December 29 on JioHotstar.",
    "genres": [
     "JioHotstar"
    ],
-   "_articleLink": "https://www.binged.com/ott-analysis/ott-releases-december-4th-week-2026-netflix-jiohotstar/",
    "_service": "jiohotstar"
   },
   {
